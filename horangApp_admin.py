@@ -9,10 +9,9 @@ import mongo_server
 # log
 # import logging
 
-#sheet id
-# SHEET_ID = "1TgP00ffU5Mx79chhjPLUTU1s00jIIT65fRUj7Ju6Q4A" #2025
-SHEET_ID = "1iE7yyfargHRgU9IAaM_qCoaKM5BnDn-DnUwvmUmtOSg" #2026
-SHEET_ID_DURUP = "1ZED9Jng66YtovQmNaf5k0EJ0qIkkQfoW19T4edAyl3g" #2025_durup    
+#sheet id (from env)
+SHEET_ID = os.environ["SHEET_ID"]
+SHEET_ID_DURUP = os.environ["SHEET_ID_DURUP"]
 
 # logging.basicConfig(filename='/home/ubuntu/.pm2/logs/horang-checkOrder.log', level=logging.INFO)
 # logging.basicConfig(filename='./test.log', levela=logging.INFO)

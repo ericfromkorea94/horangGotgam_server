@@ -1,27 +1,17 @@
-#start
-
-#packages
-
-
-#venv
 venv/
 .venv/
-
-#cache
-.env
 __pycache__/
 *.pyc
-
 .DS_Store
-
-#log
 *.log
+docker-compose.yml
 
-#secrets
+# Environment, cloud credentials and local order data
+.env
 auth/
 haranggotgam-*.json
-
-#docker
-Dockerfile
-docker-compose.yml
-.dockerignore
+.runtime/
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*

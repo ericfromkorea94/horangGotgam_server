@@ -1,240 +1,243 @@
-# horang-app.py
-
 import os
-from flask import Flask, jsonify, request, render_template_string
-from flask_cors import CORS  # Import CORS
-import google_sheets
+import re
+import time
+
+from flask import Flask, jsonify, request, send_file, redirect
+from flask_cors import CORS
+from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
+
+DEV = bool(os.environ.get("HORANG_DEV_SQLITE"))
+if DEV:
+    import dev_store as google_sheets
+    import dev_store as mongo_server
+else:
+    import google_sheets
+    import mongo_server
+import admin_auth
 import google_ocr
-import mongo_server
-# log
-# import logging
+import orders
+import order_requests
+from sheet_rows import aggregate_box_data
 
-#sheet id (from env)
-SHEET_ID = os.environ["SHEET_ID"]
-SHEET_ID_DURUP = os.environ["SHEET_ID_DURUP"]
-
-# logging.basicConfig(filename='/home/ubuntu/.pm2/logs/horang-checkOrder.log', level=logging.INFO)
-# logging.basicConfig(filename='./test.log', levela=logging.INFO)
 app = Flask(__name__)
-CORS(app)  # Enable CORS for all routes
+app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
+CORS(app)
 
-@app.route('/')
+
+@app.after_request
+def private_api(response):
+    if request.method == "POST" or request.path in {"/get-all-data", "/count-box", "/load-order", "/store-config"}:
+        response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@app.errorhandler(RequestEntityTooLarge)
+def request_too_large(error):
+    return jsonify(error="이미지 또는 입력 내용이 너무 큽니다."), 413
+
+
+@app.errorhandler(BadRequest)
+def bad_request(error):
+    return jsonify(error="입력 내용을 확인해주세요."), 400
+
+
+app.post("/admin/login")(admin_auth.login)
+
+
+@app.get("/")
+@app.get("/public/")
 def index():
-    return render_template_string(open('index.html').read())
+    if DEV:
+        return jsonify(service="horang-dev")
+    if not os.path.isfile("index.html") or not os.path.getsize("index.html"):
+        return jsonify(service="horang")
+    if request.path == "/public/":
+        return redirect("/")
+    return send_file("index.html")
 
-@app.route('/check-order')
+
+@app.get("/store-config")
+def store_config():
+    return jsonify(orders.catalog())
+
+
+@app.post("/check-order")
 def check_order():
-    # Fetch data pick year
-    sheet_id = SHEET_ID
+    lookup = orders.lookup_key(request.get_json(silent=True))
+    if not lookup:
+        return jsonify(error="주문자 성함과 전체 연락처 또는 주문번호와 연락처 끝 네 자리를 확인해주세요."), 400
+    try:
+        if not order_requests.allow_lookup(orders.PRODUCT, lookup):
+            return jsonify(error="조회 횟수가 많습니다. 1분 후 다시 시도해주세요."), 429
+        matches = google_sheets.find_orders(orders.SHEET_ID, orders.TAB, **lookup)
+    except Exception:
+        app.logger.warning("Order lookup unavailable")
+        return jsonify(error="주문 내역을 불러오지 못했습니다. 잠시 후 다시 시도해주세요."), 503
+    result = [orders.summary(row) for row in matches if len(row) > 10]
+    return jsonify(result if result else {"error": "일치하는 주문이 없습니다."})
 
-    
-    name = request.args.get('name')
-    phoneNumber = request.args.get('phoneNumber')
-    
-    # Log every request
-    # logging.info(f"Received request for /check-order with name: {name} and phoneNumber: {phoneNumber}")
 
-    matches = google_sheets.find_rows_by_phone_and_name(sheet_id, phoneNumber, name)
-
-    if matches:
-        orders = []
-        for match in matches:
-            order = {
-                "expected_date": match[1],
-                "send_name": match[6],
-                "send_contact": match[7],
-                "rcv_name": match[8],
-                "rcv_contact": match[9],
-                "rcv_address": match[10],
-                "orderList": match[14:19],
-                # "totalFee": match[22]
-            }
-            orders.append(order)
-        return jsonify(orders)
+def filtered_rows():
+    if orders.PRODUCT == "durup":
+        date = orders.IMMEDIATE
+    elif request.args.get("formattedDate") == orders.SEQUENTIAL:
+        date = orders.SEQUENTIAL
     else:
-        return jsonify({"error": "오류가 발생하였습니다! 번호를 다시한번 확인해주세요!"})
-    
+        year = orders.season_year(mongo_server.load_order())
+        try:
+            date = orders.delivery_date(request.args.get("formattedDate"), year)
+        except ValueError:
+            raise BadRequest("발송일을 확인해주세요.") from None
+    return google_sheets.get_filtered_data_by_date(orders.SHEET_ID, date, orders.TAB)
 
 
-# index2
-
-@app.route('/count-box')
+@app.get("/count-box")
+@admin_auth.admin_only
 def count_box():
-
-    
-    formattedDate = request.args.get('formattedDate')
-    print("formatDate==",formattedDate)
-    
-    # finding thing
-    # sheet_id ="1Z8gLLzjTR13rxNvkou0WWvbqVHZQFfFr3gOWJHVfae8" #2024
-    # print(google_sheets.convert_date_to_korean_weekday("1/4"))
-    # keyword = google_sheets.convert_date_to_korean_weekday("1/10")
-    # position = google_sheets.check_position(sheet_id, keyword)
-    # if position:
-    #     print(f"Keyword '{keyword}' found at position: {position}")
-    # else:
-    #     print(f"Keyword '{keyword}' not found in the sheet.")
-    
-    # main reload
-    # sheet_id ="1Z8gLLzjTR13rxNvkou0WWvbqVHZQFfFr3gOWJHVfae8" #2024
-    sheet_id = SHEET_ID
-    searchDate = google_sheets.convert_date_to_korean_weekday(formattedDate)
-    data = google_sheets.get_filtered_data_by_date(sheet_id, searchDate)
-    # print(data)
-    # data = google_sheets.get_filtered_data(sheet_id, start_text, end_text, column)
-    result = google_sheets.aggregate_box_data(data)
-    # print("final======",result)
-    return jsonify(result)
+    return jsonify(aggregate_box_data(filtered_rows(), orders.COLUMNS))
 
 
-
-@app.route('/get-all-data')
+@app.get("/get-all-data")
+@admin_auth.admin_only
 def get_all_data_route():
-
-    formattedDate = request.args.get('formattedDate')
-    print("formatDate==",formattedDate)
-    
-    sheet_id = SHEET_ID
-    # all_data = google_sheets.get_all_data(sheet_id)
-
-    searchDate = google_sheets.convert_date_to_korean_weekday(formattedDate)
-    # data = google_sheets.get_filtered_data_ascending(sheet_id, searchDate)
-    data = google_sheets.get_filtered_data_by_date(sheet_id, searchDate)
-
-    return jsonify(data) 
+    return jsonify(filtered_rows())
 
 
+@app.post("/submit-order", defaults={"product": "gotgam"})
+@app.post("/submit-order-durup", defaults={"product": "durup"})
+def submit_order(product):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(error="잘못된 주문입니다."), 400
+    if product != orders.PRODUCT or data.get("productType") != product:
+        return jsonify(error="판매 상품이 변경되었습니다. 홈에서 다시 주문해주세요."), 409
+    try:
+        identity = order_requests.identity(data, orders.SHEET_ID)
+    except ValueError:
+        return jsonify(error="주문 요청 번호를 확인해주세요."), 400
 
-# index5
-@app.route('/submit-order', methods=['POST'])
-def submit_order():
-    data = request.json
-    print(data)
-
-    sheet_id =SHEET_ID
-    
-    # name = request.args.get('name')
-    google_sheets.append_data(sheet_id, data["sheetName"], data)
-    # print(google_sheets.get_data(sheet_id,"A1:B10"))
-    
-    return jsonify(data)
-
-# durup
+    try:
+        return save_order(data, identity)
+    except order_requests.RequestConflict:
+        return jsonify(error="이전 요청과 내용이 다릅니다. 주문 내역을 확인한 뒤 새 주문을 시작해주세요.",
+                       code="request_conflict"), 409
+    except order_requests.RequestPending:
+        return jsonify(error="이전 주문을 확인 중입니다. 주문 조회 후 같은 내용으로 다시 시도해주세요.",
+                       code="request_pending"), 409
+    except Exception as exc:
+        # No payload, tokens, customer information or third-party error body in logs.
+        app.logger.warning("Order submission unavailable (%s)", type(exc).__name__)
+        return jsonify(error="접수 여부를 확인할 수 없습니다. 먼저 주문을 조회한 뒤 다시 시도해주세요."), 503
 
 
-@app.route('/submit-order-durup', methods=['POST'])
-def submit_order_durup():
-    data = request.json
-    print(data)
+def save_order(data, identity):
+    previous = order_requests.existing(identity)
+    if previous:
+        if not previous["done"]:
+            # Never issue another append while the first worker can still be writing.
+            if time.time() - previous["updated"] < order_requests.RETRY_DELAY:
+                raise order_requests.RequestPending
+            if google_sheets.contains_order(orders.SHEET_ID, orders.TAB, previous["number"]):
+                order_requests.complete(previous["number"])
+                return receipt(previous["number"], previous["total"])
+        else:
+            return receipt(previous["number"], previous["total"])
 
-    # sheet_id ="1l9L622elcowuHiM1gyOrtVaZZX-tWmhIUibx4rEHdww" #2023
-    # sheet_id = "1FA_93rAknkh_Q4W1SHGOhiRL3oE9-u-6ACYAnSbtmBM" #test
-    # sheet_id ="1uVpFnvJ3zuW48AjA_rgf2epE_FQUKVg9yAIU4JGGLSY" #2024_durup
-    sheet_id =SHEET_ID_DURUP
+    settings = mongo_server.load_order()
+    issue = orders.validate(data, settings)
+    if issue:
+        message, code = issue
+        return jsonify(error=message), code
+    number = order_requests.reserve(identity, data["totalAmount"], previous)
+    data["orderNumber"] = number
+    google_sheets.append_data(orders.SHEET_ID, orders.TAB, data)
+    order_requests.complete(number)
+    app.logger.info("Order accepted product=%s", orders.PRODUCT)
+    return receipt(number, data["totalAmount"])
 
-    # name = request.args.get('name')
-    google_sheets.append_data(sheet_id, data["sheetName"], data)
-    # print(google_sheets.get_data(sheet_id,"A1:B10"))
-    
-    return jsonify(data)
 
-# typeOrder
-@app.route('/image-text', methods=['POST'])
+def receipt(number, total):
+    return jsonify(success=True, orderNumber=number, totalAmount=total)
+
+
+@app.post("/admin/order")
+@admin_auth.admin_only
+def manual_order():
+    return submit_order(orders.PRODUCT)
+
+
+@app.post("/image-text")
+@admin_auth.admin_only
 def image_text():
-    # Check if a file is part of the request
-    if 'file' not in request.files:
-        return jsonify({'error': 'No file part'}), 400
-
-    file = request.files['file']
-
-    # If the user does not select a file, the browser submits an
-    # empty file without a filename.
-    if file.filename == '':
-        return jsonify({'error': 'No selected file'}), 400
-
-    if file:
-        # Temporary save or direct read
-        # To directly read the file content without saving, use:
-        # file_content = file.read()
-        # data = google_ocr.detect_text_content(file_content)
-        
-        # To save temporarily and then process, use:
-        temp_path = os.path.join('/tmp', file.filename)
-        file.save(temp_path)
-        data = google_ocr.detect_text(temp_path)
-        
-        # Optionally, remove the file if you saved it temporarily
-        os.remove(temp_path)
-
-        return jsonify(data)
+    request.max_content_length = 12 * 1024 * 1024
+    file = request.files.get("file")
+    if not file:
+        return jsonify(error="이미지를 선택해주세요."), 400
+    from PIL import Image
+    raw = file.read(10 * 1024 * 1024 + 1)
+    if len(raw) > 10 * 1024 * 1024:
+        raise RequestEntityTooLarge()
+    try:
+        content = google_ocr.prepare_image(raw)
+    except (Image.DecompressionBombError, OSError, ValueError, SyntaxError):
+        return jsonify(error="2천만 화소 이하의 JPG, PNG 또는 WebP 이미지를 선택해주세요."), 400
+    try:
+        text = google_ocr.detect_text(content)
+    except Exception as exc:
+        app.logger.warning("OCR unavailable (%s)", type(exc).__name__)
+        return jsonify(error="문자를 인식하지 못했습니다. 더 선명한 이미지로 다시 시도해주세요."), 503
+    if not text:
+        return jsonify(error="읽을 수 있는 글자가 없습니다."), 422
+    return jsonify(text)
 
 
-# controlMenu
-@app.route('/load-order')
+@app.get("/load-order")
 def load_order():
-    data = mongo_server.load_order()
-    return jsonify(data)
-    # return data
+    return jsonify(orders.public_settings(mongo_server.load_order()))
 
-@app.route('/update-order', methods=['POST'])
+
+@app.post("/update-order")
+@admin_auth.admin_only
 def update_order():
-    data = request.json
-    # print(data["currentYear"])
-    mongo_server.update_order(data)
+    data = request.get_json(silent=True)
+    quantity_keys = {f"product{i}" for i in range(1, 6)}
+    if not isinstance(data, dict) or not data or data.keys() - (quantity_keys | {"orderAvailable", "currentYear"}):
+        return jsonify(error="설정 항목을 확인해주세요."), 400
+    if "currentYear" in data and not re.fullmatch(r"[12][0-9]{3}", str(data["currentYear"])):
+        return jsonify(error="판매 연도를 네 자리로 입력해주세요."), 400
+    if "orderAvailable" in data and data["orderAvailable"] not in ("true", "false"):
+        return jsonify(error="주문 가능 여부를 확인해주세요."), 400
+    for key in quantity_keys.intersection(data):
+        if not re.fullmatch(r"[0-9]{1,4}", str(data[key])):
+            return jsonify(error="수량은 0~9999 사이의 정수로 입력해주세요."), 400
+    mongo_server.update_order({key: str(value) for key, value in data.items()})
+    return jsonify(success=True)
 
 
-    return data
-
-
-@app.route('/add-date', methods=['POST'])
+@app.post("/add-date")
+@admin_auth.admin_only
 def add_date():
-    data = request.json
-    # print(data["currentYear"])
-    mongo_server.update_date(data)
-    # print(data)
-    return data
+    data = request.get_json(silent=True)
+    dates = data.get("availableDate") if isinstance(data, dict) else None
+    if not isinstance(dates, list):
+        return jsonify(error="날짜를 확인해주세요."), 400
+    try:
+        year = orders.season_year(mongo_server.load_order())
+        labels = [orders.delivery_date(value, year) for value in dates]
+    except ValueError:
+        return jsonify(error="판매 연도에 맞는 날짜를 입력해주세요."), 400
+    if len(set(labels)) != len(dates):
+        return jsonify(error="이미 등록된 날짜입니다."), 400
+    mongo_server.update_date({"availableDate": dates})
+    return jsonify(success=True)
 
 
-@app.route('/delete-date', methods=['POST'])
+@app.post("/delete-date")
+@admin_auth.admin_only
 def delete_date():
-    data = request.json
-
-    result = mongo_server.delete_date(data)
-
-    if result:
-        return jsonify({"success": True, "message": "Date removed successfully"}), 200
-    else:
-        return jsonify({"success": False, "message": "Error removing date"}), 500
-    return 0
-
-
-@app.route('/test', methods=['GET'])
-def test():
-    print("test")
-    sheet_id =SHEET_ID 
-    # 모든 데이터를 불러옵니다.
-    all_data = google_sheets.get_all_data(sheet_id)
-
-    # 결과 출력
-    if all_data:
-        for row in all_data[0:10]:
-            print(row)
-    else:
-        print("데이터를 불러오는 데 실패했습니다.")
-    
-    return all_data[0:10]
-
-# test()
-
-# port 5008
-
-
-if __name__ == '__main__':
-    app.run(debug=True, port=5008)
-
-
-#open to 0.0.0.0
-# if __name__ == '__main__':
-#     # host='0.0.0.0'을 추가해야 외부(공유기, 다른 PC)에서 접속 가능합니다.
-#     app.run(host='0.0.0.0', debug=True, port=5008)
-
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("availableDate"), str):
+        return jsonify(error="날짜를 확인해주세요."), 400
+    if mongo_server.delete_date({"availableDate": data["availableDate"]}):
+        return jsonify(success=True)
+    return jsonify(success=False), 404

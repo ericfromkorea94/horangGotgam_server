@@ -1,0 +1,12 @@
+# Ship only application source. Credentials and local data are runtime mounts.
+**
+!requirements.txt
+!admin_auth.py
+!google_ocr.py
+!google_sheets.py
+!horangApp_admin.py
+!mongo_server.py
+!order_requests.py
+!orders.py
+!sheet_rows.py
+!index.html

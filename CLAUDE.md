@@ -4,7 +4,7 @@
 
 ## 실행과 설정
 
-워크스페이스 루트에서 실행한다. 운영은 `be/.env`에 `MONGO_USER`, `MONGO_PWD`, `MONGO_CLUSTER`, `MONGO_DB`, `SHEET_ID`, `SHEET_ID_DURUP`, `PRODUCT_TYPE`, `ADMIN_PASSWORD`, `ADMIN_SECRET`이 필요하다. Sheets 서비스 계정 파일은 `auth/`에 두고 경로가 바뀌면 `SHEETS_CREDENTIALS`를 지정한다. 파일과 키는 커밋하지 않는다.
+워크스페이스 루트에서 실행한다. 운영은 `be/.env`에 `MONGO_USER`, `MONGO_PWD`, `MONGO_CLUSTER`, `MONGO_DB`, `SHEET_ID`, `SHEET_ID_DURUP`, `PRODUCT_TYPE`, `ADMIN_PASSWORD`, `ADMIN_SECRET`을 설정한다. 두 상품은 `SHEETS_CREDENTIALS`로 지정한 서버 인증을 공유한다. 운영은 X.509 Workload Identity Federation을 사용하며 기존 서비스 계정 JSON도 지원한다. [인증서 갱신과 전환 절차](deploy/README.md#운영-google-sheets-인증)를 따른다. 인증 파일은 커밋하지 않는다.
 
 ```sh
 docker compose up -d --build be

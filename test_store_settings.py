@@ -1,6 +1,7 @@
 """The web switcher must work without a process reload or real Sheets writes."""
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -175,6 +176,55 @@ class StoreSettingsTest(unittest.TestCase):
         self.assertEqual(config.load().code, "durup")
         with self.assertRaises(config.Conflict):
             config.save(second)
+
+
+@unittest.skipIf(api.DEV, "Development storage does not call Google")
+class SheetsCredentialsTest(unittest.TestCase):
+    def setUp(self):
+        self.sheets = api.google_sheets
+        self.path = Path(self.enterContext(TemporaryDirectory())) / "auth.json"
+        self.enterContext(patch.dict(os.environ, SHEETS_CREDENTIALS=str(self.path)))
+        self.addCleanup(self.sheets._load_credentials.cache_clear)
+        self.account = "orders@sample-project.iam.gserviceaccount.com"
+        self.config = {
+            "type": "external_account",
+            "audience": "//iam.googleapis.com/projects/123456/locations/global/workloadIdentityPools/orders/providers/api",
+            "subject_token_type": "urn:ietf:params:oauth:token-type:mtls",
+            "token_url": "https://sts.mtls.googleapis.com/v1/token",
+            "credential_source": {"certificate": {"certificate_config_location": "/app/auth/example.json"}},
+            "service_account_impersonation_url": (
+                "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/"
+                f"{self.account}:generateAccessToken"
+            ),
+        }
+
+    def test_certificate_identity_is_shared_by_admin_and_orders(self):
+        self.path.write_text(json.dumps(self.config))
+        creds = self.sheets.credentials()
+        self.assertEqual(self.sheets.service_account(), self.account)
+        self.assertEqual(tuple(creds.scopes), ("https://www.googleapis.com/auth/spreadsheets",))
+        self.assertIs(self.sheets.init_client().http_client.auth, creds)
+        self.assertFalse(creds.valid)  # No network request just to display the address.
+
+    def test_legacy_key_and_credential_rotation(self):
+        legacy = {"type": "service_account"}
+        self.path.write_text(json.dumps(legacy))
+        stamp = self.path.stat().st_mtime_ns
+        with patch.object(self.sheets.google_service_account.Credentials, "from_service_account_info") as load:
+            self.assertIs(self.sheets.credentials(), load.return_value)
+            load.assert_called_once_with(legacy, scopes=self.sheets.SCOPES)
+        self.path.write_text(json.dumps(self.config))
+        os.utime(self.path, ns=(stamp, stamp + 1_000_000_000))
+        self.assertEqual(self.sheets.service_account(), self.account)
+
+    def test_reject_other_token_sources_or_impersonation_endpoints(self):
+        for changes in ({"type": "authorized_user"}, {"credential_source": {"url": "https://example.org"}},
+                        {"service_account_impersonation_url": "https://example.org/iamcredentials.googleapis.com"},
+                        {"token_url": "https://sts.mtls.googleapis.com.example.org/v1/token"}):
+            with self.subTest(changes=changes):
+                self.path.write_text(json.dumps(dict(self.config, **changes)))
+                with self.assertRaisesRegex(ValueError, "Unsupported Sheets"):
+                    self.sheets.credentials()
 
 
 @unittest.skipIf(api.DEV, "Development storage does not call Google")

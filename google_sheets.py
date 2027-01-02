@@ -1,18 +1,43 @@
 """Google Sheets storage for the active storefront."""
+from functools import lru_cache
+import json
 import os
+import re
 
 import gspread
+from google.auth import identity_pool
 from gspread.exceptions import APIError
-from google.oauth2.service_account import Credentials
+from google.oauth2 import service_account as google_service_account
 
 from store_settings import InvalidSetting
 from sheet_rows import build_row, matches_contact, matches_lookup, normalize_row
 
+SCOPES = ("https://www.googleapis.com/auth/spreadsheets",)
+
 
 def credentials():
-    key = os.environ.get("SHEETS_CREDENTIALS", "./auth/horang-gotgam-df58ef690daa.json")
-    return Credentials.from_service_account_file(
-        key, scopes=["https://www.googleapis.com/auth/spreadsheets"])
+    path = os.environ.get("SHEETS_CREDENTIALS", "./auth/horang-gotgam-df58ef690daa.json")
+    return _load_credentials(path, os.stat(path).st_mtime_ns)
+
+
+@lru_cache(maxsize=1)
+def _load_credentials(path, modified):
+    """Reuse short-lived tokens per worker until google-auth refreshes them or the file changes."""
+    with open(path, encoding="utf-8") as file:
+        info = json.load(file)
+    if info.get("type") == "service_account":
+        return google_service_account.Credentials.from_service_account_info(info, scopes=SCOPES)
+    # Only the server's certificate provider may impersonate the Sheets account.
+    if (info.get("type") != "external_account"
+            or info.get("subject_token_type") != "urn:ietf:params:oauth:token-type:mtls"
+            or info.get("token_url") != "https://sts.mtls.googleapis.com/v1/token"
+            or set(info.get("credential_source", {})) != {"certificate"}
+            or not re.fullmatch(
+                r"https://iamcredentials\.googleapis\.com/v1/projects/-/serviceAccounts/"
+                r"[a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com:generateAccessToken",
+                info.get("service_account_impersonation_url", ""))):
+        raise ValueError("Unsupported Sheets credential configuration")
+    return identity_pool.Credentials.from_info(info, scopes=SCOPES)
 
 
 def service_account():

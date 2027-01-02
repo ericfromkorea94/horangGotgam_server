@@ -2,18 +2,54 @@
 import os
 
 import gspread
+from gspread.exceptions import APIError
 from google.oauth2.service_account import Credentials
 
+from store_settings import InvalidSetting
 from sheet_rows import build_row, matches_contact, matches_lookup, normalize_row
 
 
-def init_client():
+def credentials():
     key = os.environ.get("SHEETS_CREDENTIALS", "./auth/horang-gotgam-df58ef690daa.json")
-    creds = Credentials.from_service_account_file(
+    return Credentials.from_service_account_file(
         key, scopes=["https://www.googleapis.com/auth/spreadsheets"])
-    client = gspread.authorize(creds)
+
+
+def service_account():
+    return credentials().service_account_email
+
+
+def init_client():
+    client = gspread.authorize(credentials())
     client.set_timeout((4, 12))
     return client
+
+
+def inspect_sheet(sheet_id, tab, columns):
+    """Check only spreadsheet metadata. Do not fetch order rows or append test data."""
+    client = init_client()
+    client.set_timeout((3, 6))
+    try:
+        metadata = client.http_client.fetch_sheet_metadata(sheet_id, params={
+            "fields": "properties(title),sheets(properties(title,sheetType,gridProperties(columnCount)),"
+                      "protectedRanges(range,warningOnly,requestingUserCanEdit))"
+        })
+    except APIError as exc:
+        if exc.response.status_code in (400, 403, 404):
+            raise InvalidSetting("문서를 열 수 없습니다. 주소와 편집자 공유 설정을 확인해주세요.") from None
+        raise
+    sheet = next((s for s in metadata["sheets"] if s["properties"]["title"] == tab), None)
+    if not sheet:
+        raise InvalidSetting("해당 탭을 찾지 못했습니다. 문서 하단의 탭 이름을 확인해주세요.")
+    info = sheet["properties"]
+    if info.get("sheetType") != "GRID" or info.get("gridProperties", {}).get("columnCount", 0) < columns:
+        raise InvalidSetting(f"주문 탭에 최소 {columns}개 열이 필요합니다.")
+    for protection in sheet.get("protectedRanges", []):
+        area = protection.get("range", {})
+        if (not protection.get("warningOnly") and not protection.get("requestingUserCanEdit")
+                and area.get("startColumnIndex", 0) < columns and "endRowIndex" not in area):
+            raise InvalidSetting("주문을 기록할 열이 보호되어 있습니다. 탭의 편집 권한을 확인해주세요.")
+    return metadata["properties"]["title"]
 
 
 def append_data(sheet_id, tab, data):

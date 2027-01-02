@@ -39,25 +39,40 @@ def delete_date(values):
     return True
 
 
+def service_account():
+    return None
+
+
+def inspect_sheet(sheet_id, tab, columns):
+    return "개발용 저장소"
+
+
+def storage_key(sheet_id, tab):
+    # Keep orders created before the switcher was added accessible.
+    if (sheet_id, tab) in {("gotgam", "응답"), ("durup", "설문지 응답")}:
+        return sheet_id
+    return f"{sheet_id}:{tab}"
+
+
 def append_data(product, tab, data):
     row = [str(value) for value in build_row(data)]
     with closing(sqlite3.connect(DB)) as db, db:
-        db.execute("INSERT INTO orders VALUES (?, ?)", (product, json.dumps(row)))
+        db.execute("INSERT INTO orders VALUES (?, ?)", (storage_key(product, tab), json.dumps(row)))
 
 
-def rows(product):
+def rows(product, tab):
     with closing(sqlite3.connect(DB)) as db:
-        for (payload,) in db.execute("SELECT payload FROM orders WHERE product=?", (product,)):
+        for (payload,) in db.execute("SELECT payload FROM orders WHERE product=?", (storage_key(product, tab),)):
             yield json.loads(payload)
 
 
 def contains_order(product, tab, number):
-    return any(len(row) > 2 and row[2] == number for row in rows(product))
+    return any(len(row) > 2 and row[2] == number for row in rows(product, tab))
 
 
 def find_orders(product, tab, **lookup):
-    return [normalize_row(row) for row in rows(product) if matches_lookup(row, **lookup)]
+    return [normalize_row(row) for row in rows(product, tab) if matches_lookup(row, **lookup)]
 
 
 def get_filtered_data_by_date(product, value, tab):
-    return [normalize_row(row) for row in rows(product) if row[1] == value]
+    return [normalize_row(row) for row in rows(product, tab) if row[1] == value]

@@ -11,12 +11,13 @@ if DEV:
     import dev_store as google_sheets
     import dev_store as mongo_server
 else:
-    import google_sheets
     import mongo_server
+    import google_sheets
 import admin_auth
 import google_ocr
 import orders
 import order_requests
+import store_settings
 from sheet_rows import aggregate_box_data
 
 app = Flask(__name__)
@@ -26,7 +27,8 @@ CORS(app)
 
 @app.after_request
 def private_api(response):
-    if request.method == "POST" or request.path in {"/get-all-data", "/count-box", "/load-order", "/store-config"}:
+    if (request.method == "POST" or request.path.startswith("/admin/")
+            or request.path in {"/get-all-data", "/count-box", "/load-order", "/store-config"}):
         response.headers["Cache-Control"] = "private, no-store"
     return response
 
@@ -58,7 +60,69 @@ def index():
 
 @app.get("/store-config")
 def store_config():
-    return jsonify(orders.catalog())
+    return jsonify(store_settings.load().product.catalog())
+
+
+def inspect_target(code, target):
+    try:
+        return google_sheets.inspect_sheet(
+            target.sheet_id, target.tab, orders.PRODUCTS[code].total_index + 1)
+    except store_settings.InvalidSetting as exc:
+        raise store_settings.InvalidSetting(f"{store_settings.LABELS[code]} {exc}") from None
+
+
+@app.errorhandler(store_settings.InvalidSetting)
+def invalid_setting(error):
+    return jsonify(error=str(error)), 400
+
+
+@app.errorhandler(store_settings.Conflict)
+def settings_conflict(error):
+    return jsonify(error="다른 화면에서 판매 연결을 변경했습니다. 최신 설정을 다시 불러와주세요."), 409
+
+
+@app.post("/admin/store-settings/check")
+@admin_auth.admin_only
+def check_sheet():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or data.keys() != {"productType", "sheet"}:
+        raise store_settings.InvalidSetting("확인할 상품과 문서를 선택해주세요.")
+    code = data["productType"]
+    if not isinstance(code, str) or code not in orders.PRODUCTS:
+        raise store_settings.InvalidSetting("상품을 확인해주세요.")
+    target = store_settings.parse_target(data["sheet"])
+    try:
+        title = inspect_target(code, target)
+    except store_settings.InvalidSetting:
+        raise
+    except Exception as exc:
+        app.logger.warning("Sheet inspection unavailable (%s)", type(exc).__name__)
+        return jsonify(error="문서를 확인하지 못했습니다. 잠시 후 다시 시도해주세요."), 503
+    return jsonify(title=title, tab=target.tab)
+
+
+@app.route("/admin/store-settings", methods=["GET", "POST"])
+@admin_auth.admin_only
+def admin_store_settings():
+    try:
+        current = store_settings.load()
+        account = google_sheets.service_account()
+        defaults = store_settings.defaults().fields()
+        if request.method == "POST":
+            candidate = store_settings.prepare(request.get_json(silent=True), current)
+            if candidate.code != current.code or candidate.sheets != current.sheets:
+                for code, target in candidate.sheets.items():
+                    if target != current.sheets[code] or (code == candidate.code and code != current.code):
+                        inspect_target(code, target)
+                store_settings.save(candidate)
+                current = candidate
+        return jsonify(**current.fields(), version=current.version,
+                       defaults=defaults, development=DEV, serviceAccount=account)
+    except (store_settings.InvalidSetting, store_settings.Conflict):
+        raise
+    except Exception as exc:
+        app.logger.warning("Store settings unavailable (%s)", type(exc).__name__)
+        return jsonify(error="판매 연결을 처리하지 못했습니다. 잠시 후 설정을 다시 불러와주세요."), 503
 
 
 @app.post("/check-order")
@@ -67,18 +131,21 @@ def check_order():
     if not lookup:
         return jsonify(error="주문자 성함과 전체 연락처 또는 주문번호와 연락처 끝 네 자리를 확인해주세요."), 400
     try:
-        if not order_requests.allow_lookup(orders.PRODUCT, lookup):
+        store = store_settings.load()
+        if not order_requests.allow_lookup(store.code, lookup):
             return jsonify(error="조회 횟수가 많습니다. 1분 후 다시 시도해주세요."), 429
-        matches = google_sheets.find_orders(orders.SHEET_ID, orders.TAB, **lookup)
+        matches = google_sheets.find_orders(store.target.sheet_id, store.target.tab, **lookup)
     except Exception:
         app.logger.warning("Order lookup unavailable")
         return jsonify(error="주문 내역을 불러오지 못했습니다. 잠시 후 다시 시도해주세요."), 503
-    result = [orders.summary(row) for row in matches if len(row) > 10]
+    result = [store.product.summary(row) for row in matches if len(row) > 10]
     return jsonify(result if result else {"error": "일치하는 주문이 없습니다."})
 
 
-def filtered_rows():
-    if orders.PRODUCT == "durup":
+def filtered_rows(store):
+    if request.args.get("storeVersion", str(store.order_version)) != str(store.order_version):
+        raise store_settings.Conflict
+    if store.code == "durup":
         date = orders.IMMEDIATE
     elif request.args.get("formattedDate") == orders.SEQUENTIAL:
         date = orders.SEQUENTIAL
@@ -88,19 +155,20 @@ def filtered_rows():
             date = orders.delivery_date(request.args.get("formattedDate"), year)
         except ValueError:
             raise BadRequest("발송일을 확인해주세요.") from None
-    return google_sheets.get_filtered_data_by_date(orders.SHEET_ID, date, orders.TAB)
+    return google_sheets.get_filtered_data_by_date(store.target.sheet_id, date, store.target.tab)
 
 
 @app.get("/count-box")
 @admin_auth.admin_only
 def count_box():
-    return jsonify(aggregate_box_data(filtered_rows(), orders.COLUMNS))
+    store = store_settings.load()
+    return jsonify(aggregate_box_data(filtered_rows(store), store.product.columns))
 
 
 @app.get("/get-all-data")
 @admin_auth.admin_only
 def get_all_data_route():
-    return jsonify(filtered_rows())
+    return jsonify(filtered_rows(store_settings.load()))
 
 
 @app.post("/submit-order", defaults={"product": "gotgam"})
@@ -109,15 +177,18 @@ def submit_order(product):
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify(error="잘못된 주문입니다."), 400
-    if product != orders.PRODUCT or data.get("productType") != product:
-        return jsonify(error="판매 상품이 변경되었습니다. 홈에서 다시 주문해주세요."), 409
     try:
-        identity = order_requests.identity(data, orders.SHEET_ID)
-    except ValueError:
-        return jsonify(error="주문 요청 번호를 확인해주세요."), 400
-
-    try:
-        return save_order(data, identity)
+        with store_settings.snapshot() as store:
+            if (product is not None and product != store.code) or data.get("productType") != store.code:
+                return jsonify(error="판매 상품이 변경되었습니다. 홈에서 다시 주문해주세요."), 409
+            version = data.get("storeVersion", store.order_version)
+            if type(version) is not int or version != store.order_version:
+                return jsonify(error="판매 설정이 변경되었습니다. 새로고침 후 다시 주문해주세요."), 409
+            try:
+                identity = store.order_identity(data)
+            except ValueError:
+                return jsonify(error="주문 요청 번호를 확인해주세요."), 400
+            return save_order(data, identity, store)
     except order_requests.RequestConflict:
         return jsonify(error="이전 요청과 내용이 다릅니다. 주문 내역을 확인한 뒤 새 주문을 시작해주세요.",
                        code="request_conflict"), 409
@@ -130,29 +201,29 @@ def submit_order(product):
         return jsonify(error="접수 여부를 확인할 수 없습니다. 먼저 주문을 조회한 뒤 다시 시도해주세요."), 503
 
 
-def save_order(data, identity):
+def save_order(data, identity, store):
     previous = order_requests.existing(identity)
     if previous:
         if not previous["done"]:
             # Never issue another append while the first worker can still be writing.
             if time.time() - previous["updated"] < order_requests.RETRY_DELAY:
                 raise order_requests.RequestPending
-            if google_sheets.contains_order(orders.SHEET_ID, orders.TAB, previous["number"]):
+            if google_sheets.contains_order(store.target.sheet_id, store.target.tab, previous["number"]):
                 order_requests.complete(previous["number"])
                 return receipt(previous["number"], previous["total"])
         else:
             return receipt(previous["number"], previous["total"])
 
     settings = mongo_server.load_order()
-    issue = orders.validate(data, settings)
+    issue = store.product.validate(data, settings)
     if issue:
         message, code = issue
         return jsonify(error=message), code
     number = order_requests.reserve(identity, data["totalAmount"], previous)
     data["orderNumber"] = number
-    google_sheets.append_data(orders.SHEET_ID, orders.TAB, data)
+    google_sheets.append_data(store.target.sheet_id, store.target.tab, data)
     order_requests.complete(number)
-    app.logger.info("Order accepted product=%s", orders.PRODUCT)
+    app.logger.info("Order accepted product=%s", store.code)
     return receipt(number, data["totalAmount"])
 
 
@@ -163,7 +234,7 @@ def receipt(number, total):
 @app.post("/admin/order")
 @admin_auth.admin_only
 def manual_order():
-    return submit_order(orders.PRODUCT)
+    return submit_order(None)
 
 
 @app.post("/image-text")
@@ -193,7 +264,8 @@ def image_text():
 
 @app.get("/load-order")
 def load_order():
-    return jsonify(orders.public_settings(mongo_server.load_order()))
+    store = store_settings.load()
+    return jsonify(**store.product.public_settings(mongo_server.load_order()), storeVersion=store.order_version)
 
 
 @app.post("/update-order")

@@ -60,6 +60,10 @@ for host in (prod,dev):
     check(host,"/horang/public/env.js",404)
     check(host,"/horang/get-all-data",401)
     check(host,"/horang/update-order",401,"POST")
+    check(host,"/horang/admin/store-settings",401)
+    check(host,"/horang/admin/store-settings",401,"POST")
+    check(host,"/horang/admin/store-settings/check",401,"POST")
+    check(host,"/horang/admin/store-settings/other",404)
     check(host,"/horang/check-order",200,"OPTIONS",headers={"Origin":"https://example.org","Access-Control-Request-Method":"POST"})
 pw = next(line.partition("=")[2] for line in Path(".env").read_text().splitlines() if line.startswith("ADMIN_PASSWORD="))
 token = json.loads(check(dev,"/horang/admin/login",200,"POST",{"password":pw}))["token"]

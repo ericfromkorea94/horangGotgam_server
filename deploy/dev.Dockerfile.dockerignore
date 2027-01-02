@@ -1,6 +1,7 @@
 **
 !admin_auth.py
 !orders.py
+!store_settings.py
 !horangApp_admin.py
 !dev_store.py
 !sheet_rows.py

@@ -51,16 +51,19 @@ def allow_lookup(product, lookup):
         return db.execute("SELECT attempts FROM lookups WHERE bucket=?", (bucket,)).fetchone()[0] <= 12
 
 
-def identity(data, sheet):
+def identity(data, namespace, destination=None):
     request_id = data.get("requestId")
     if request_id is not None and (
         not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{32}", request_id)
     ):
         raise ValueError("Invalid request ID")
-    body = {k: v for k, v in data.items() if k not in ("requestId", "orderDate", "sheetName")}
-    fingerprint = _digest(json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+    body = {k: v for k, v in data.items() if k not in ("requestId", "orderDate", "sheetName", "storeVersion")}
+    # Keep the original receipt keys valid. A request retried after moving to
+    # another sheet/tab must conflict rather than append a second order there.
+    payload = body if destination is None else [destination, body]
+    fingerprint = _digest(json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
     # Older forms have no request ID. Coalesce identical payloads for two minutes.
-    key = _digest(f"request:{sheet}:{request_id or fingerprint}")
+    key = _digest(f"request:{namespace}:{request_id or fingerprint}")
     return key, fingerprint, request_id is None
 
 

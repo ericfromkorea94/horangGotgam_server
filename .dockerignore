@@ -8,5 +8,6 @@
 !mongo_server.py
 !order_requests.py
 !orders.py
+!store_settings.py
 !sheet_rows.py
 !index.html

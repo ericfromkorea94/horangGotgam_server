@@ -17,6 +17,8 @@ curl -fsS http://127.0.0.1:5009/store-config
 be/deploy/test-nginx.sh
 ```
 
+판매 상품과 문서 연결은 관리자 홈의 판매 연결에서 변경한다. 운영의 `be/.runtime`과 개발의 `dev-data` 볼륨에는 주문 재시도 기록과 판매 연결 설정이 들어 있으므로 재배포할 때 유지한다. 개발에서 시트 주소를 바꾸면 SQLite의 모의 주문 저장 위치만 바뀐다. Nginx는 `horang-api.conf`에 등록된 `/horang/admin/store-settings`와 `/horang/admin/store-settings/check`를 양쪽 환경에 전달한다.
+
 개발 이미지는 빌드한 코드만 포함한다. 운영 Compose는 be 폴더를 마운트하므로 운영 서버에서 개발 브랜치를 직접 전환하지 않는다. 별도 작업 디렉터리를 사용한다.
 
 ## 호스트 Nginx

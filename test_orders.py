@@ -1,4 +1,3 @@
-import importlib
 import io
 import os
 import unittest
@@ -8,6 +7,7 @@ from unittest.mock import patch
 
 import horangApp_admin as api
 import orders
+import store_settings
 import order_requests
 from sheet_rows import build_row, normalize_phone, matches_lookup, normalize_row
 
@@ -20,15 +20,16 @@ class OrdersTest(unittest.TestCase):
         db = patch.object(order_requests, "DB", Path(temp.name) / "requests.sqlite")
         db.start()
         self.addCleanup(db.stop)
+        config_db = patch.object(store_settings, "DB", Path(temp.name) / "store.sqlite")
+        config_db.start()
+        self.addCleanup(config_db.stop)
         self.settings = dict(orderAvailable="true", product1="2", availableDate=["01/02"])
         self.data = dict(productType="gotgam", product1="1", reserveDate="입금순 순차배송",
                          send_name="가", rcv_name="나", rcv_address="주소",
                          send_contact="01012345678", rcv_contact="01012345678")
         env = patch.dict(os.environ, PRODUCT_TYPE="gotgam", SHEET_ID="g", SHEET_ID_DURUP="d")
-        self.addCleanup(importlib.reload, orders)
         env.start()
         self.addCleanup(env.stop)
-        importlib.reload(orders)
         for module, key in [(api.mongo_server, "load_order"), (api.google_sheets, "append_data"),
                             (api.google_sheets, "find_orders"), (api.google_sheets, "contains_order")]:
             mock = patch.object(module, key)
@@ -70,7 +71,6 @@ class OrdersTest(unittest.TestCase):
             ("durup", "d", "설문지 응답", "/submit-order-durup", 60000, ["2", ""])
         ]:
             os.environ["PRODUCT_TYPE"] = product
-            importlib.reload(orders)
             self.assertEqual(self.client.get("/store-config").json["productType"], product)
             self.data.update(sheetName="wrong", productType=product, durup1=2,
                              reserveDate="즉시배송" if product == "durup" else orders.delivery_date("1/2"))
@@ -91,13 +91,13 @@ class OrdersTest(unittest.TestCase):
 
     def test_catalog_and_threshold(self):
         catalog = self.client.get("/store-config").json
-        self.assertEqual(catalog["prices"], orders.PRICES)
+        self.assertEqual(catalog["prices"], orders.GOTGAM.prices)
         self.assertEqual(catalog["shippingThreshold"], 50000)
-        self.assertEqual(orders.totals(0)["shippingFee"], 0)
-        self.assertEqual(orders.totals(49999)["totalAmount"], 53999)
-        self.assertEqual(orders.totals(50000)["totalAmount"], 50000)
-        self.assertEqual(orders.totals(50001)["shippingFee"], 0)
-        with patch.dict(orders.PRICES, product1=50000):
+        self.assertEqual(orders.GOTGAM.totals(0)["shippingFee"], 0)
+        self.assertEqual(orders.GOTGAM.totals(49999)["totalAmount"], 53999)
+        self.assertEqual(orders.GOTGAM.totals(50000)["totalAmount"], 50000)
+        self.assertEqual(orders.GOTGAM.totals(50001)["shippingFee"], 0)
+        with patch.dict(orders.GOTGAM.prices, product1=50000):
             self.assertEqual(self.client.get("/load-order").json["prices"]["product1"], 50000)
             self.assertEqual(self.submit(totalAmount=50000).status_code, 200)
             self.assertEqual(self.append_data.call_args.args[2]["shippingFee"], 0)
@@ -114,7 +114,6 @@ class OrdersTest(unittest.TestCase):
 
     def test_durup_minimum_and_no_shipping(self):
         os.environ["PRODUCT_TYPE"] = "durup"
-        importlib.reload(orders)
         self.data.update(productType="durup", reserveDate="즉시배송", durup1="1", durup2="1")
         self.assertEqual(self.client.get("/load-order").json["minimums"]["durup2"], 2)
         for qty in (1, "1", "01", "1.0", 11):
@@ -125,8 +124,8 @@ class OrdersTest(unittest.TestCase):
         result = self.client.post("/submit-order-durup", json=self.data)
         row = build_row(self.append_data.call_args.args[2])
         self.assertEqual(row[15:20], ["", 2, 40000, 0, 40000])
-        self.assertEqual(orders.summary(row)["orderNumber"], result.json["orderNumber"])
-        self.assertEqual(orders.summary(row)["totalFee"], 40000)
+        self.assertEqual(orders.DURUP.summary(row)["orderNumber"], result.json["orderNumber"])
+        self.assertEqual(orders.DURUP.summary(row)["totalFee"], 40000)
 
     def test_phone_and_legacy_rows(self):
         self.assertEqual(normalize_phone(1012345678, legacy=True), "01012345678")
@@ -143,9 +142,9 @@ class OrdersTest(unittest.TestCase):
         self.assertEqual(normalize_row(row)[7:10:2], ["01012345678", "01000001111"])
         self.assertTrue(matches_lookup(row, name="가", phone="01012345678", order_number=""))
         self.assertFalse(matches_lookup(row, name="가", phone="01000005678", order_number=""))
-        self.assertEqual(orders.summary(row[:20]+["36,000원"])["totalFee"], 36000)
-        self.assertEqual(orders.summary(row[:20]+["32,000", "4,000", "₩37,000"])["totalFee"], 37000)
-        self.assertEqual(orders.summary(row[:20]+["32,000", "4,000"])["totalFee"], 36000)
+        self.assertEqual(orders.GOTGAM.summary(row[:20]+["36,000원"])["totalFee"], 36000)
+        self.assertEqual(orders.GOTGAM.summary(row[:20]+["32,000", "4,000", "₩37,000"])["totalFee"], 37000)
+        self.assertEqual(orders.GOTGAM.summary(row[:20]+["32,000", "4,000"])["totalFee"], 36000)
 
     def test_lookup_privacy(self):
         self.submit(send_name="테스트", rcv_name="수령인", rcv_address="비공개 상세주소")
